@@ -1,5 +1,6 @@
-// 신선체크 — 편의점 유통기한·폐기 시간 재고 관리 (개인용 PWA)
-// 데이터는 이 기기(localStorage)에 먼저 저장하고, 로그인하면 Supabase(cvs_ 표)와 맞춰요.
+// 신선체크 — 편의점 유통기한·폐기 시간 재고 관리 (매장 직원끼리 함께 쓰는 PWA)
+// 로그인 없음. 같은 '매장 코드'를 넣은 기기끼리 같은 재고를 봐요 (Supabase 함수 cvs_pull / cvs_push).
+// 데이터는 이 기기(localStorage)에 먼저 저장하고, 인터넷이 되면 매장 데이터와 맞춰요.
 const CFG = window.MONEYBOOK_CONFIG || {};
 const sb = (CFG.supabaseUrl && CFG.supabaseAnonKey && window.supabase) ? window.supabase.createClient(CFG.supabaseUrl, CFG.supabaseAnonKey) : null;
 
@@ -31,35 +32,42 @@ function toast(msg, undo){
 // ---------- 분류·위치 ----------
 // fresh: 폐기 '시각'까지 관리하는 신선식품 (도시락·김밥 등). d: 처음 등록할 때 제안하는 기본 유통기한(일)
 const CATS = [
-  { k: "dosirak", n: "도시락", e: "🍱", fresh: true, d: 1 },
-  { k: "gimbap", n: "김밥·주먹밥", e: "🍙", fresh: true, d: 1 },
-  { k: "sand", n: "샌드위치·버거", e: "🥪", fresh: true, d: 2 },
-  { k: "salad", n: "샐러드·과일", e: "🥗", fresh: true, d: 2 },
-  { k: "bread", n: "빵·디저트", e: "🥐", d: 4 },
-  { k: "dairy", n: "우유·유제품", e: "🥛", d: 10 },
-  { k: "chilled", n: "냉장 간편식", e: "🌭", d: 20 },
-  { k: "drink", n: "음료", e: "🥤", d: 180 },
-  { k: "snack", n: "과자·스낵", e: "🍪", d: 180 },
-  { k: "ramen", n: "라면·즉석", e: "🍜", d: 150 },
-  { k: "frozen", n: "냉동·아이스", e: "🧊", d: 365 },
-  { k: "etc", n: "기타", e: "📦", d: 30 },
+  { k: "dosirak", n: "도시락", e: "🍱", fresh: true, d: 1, w: 0 },
+  { k: "gimbap", n: "김밥·주먹밥", e: "🍙", fresh: true, d: 1, w: 0 },
+  { k: "sand", n: "샌드위치·버거", e: "🥪", fresh: true, d: 2, w: 0 },
+  { k: "salad", n: "샐러드·과일", e: "🥗", fresh: true, d: 2, w: 0 },
+  { k: "bread", n: "빵·디저트", e: "🥐", d: 4, w: 1 },
+  { k: "dairy", n: "우유·유제품", e: "🥛", d: 10, w: 3 },
+  { k: "chilled", n: "냉장 간편식", e: "🌭", d: 20, w: 3 },
+  { k: "drink", n: "음료", e: "🥤", d: 180, w: 14 },
+  { k: "snack", n: "과자·스낵", e: "🍪", d: 180, w: 14 },
+  { k: "candy", n: "젤리·사탕·초콜릿", e: "🍬", d: 270, w: 14 },
+  { k: "ramen", n: "라면·즉석밥", e: "🍜", d: 150, w: 14 },
+  { k: "can", n: "통조림·소스", e: "🥫", d: 365, w: 30 },
+  { k: "liquor", n: "주류", e: "🍺", d: 270, w: 14 },
+  { k: "frozen", n: "냉동·아이스", e: "🧊", d: 365, w: 30 },
+  { k: "etc", n: "기타", e: "📦", d: 30, w: 7 },
 ];
 const CAT = Object.fromEntries(CATS.map(c => [c.k, c]));
 const cat = k => CAT[k] || CAT.etc;
+const warnDays = k => { const o = S.set.warn || {}; return k in o ? o[k] : cat(k).w; };   // 이 분류는 며칠 전부터 '곧 끝남'으로 볼지
 const DEF_LOCS = ["진열대", "냉장 쇼케이스", "워크인", "냉동고", "창고", "카운터"];
 const STATUS = { sold: ["판매", "✓"], waste: ["폐기", "🗑"], return: ["반품", "↩"] };
 
 // ---------- 상태 ----------
 const S = {
-  user: null, mode: LS.get("fc:mode", ""),          // "" | "local"
+  store: LS.get("fc:store", null),                    // { code, id, name } — 함께 쓰는 매장
+  me: LS.get("fc:me", ""),                            // 이 기기를 쓰는 직원 이름
+  mode: LS.get("fc:mode", ""),                        // "" | "local" (매장 없이 이 기기에서만)
   db: LS.get("fc:db", { products: {}, items: {} }),
   ob: LS.get("fc:ob", {}),                            // 아직 서버에 못 올린 변경
   view: LS.get("fc:view", "today"),
-  q: "", fCat: "", fLoc: "", sort: "exp",
+  q: "", fCat: "", fLoc: "", fPer: 0, sort: "exp",
   statDays: 7, modal: null, form: null, undo: null, sync: "idle",
-  set: LS.get("fc:set", { store: "", locs: DEF_LOCS, notify: true, leadMin: 60, soonDays: 3 }),
+  set: LS.get("fc:set", { locs: DEF_LOCS, notify: true, leadMin: 60, warn: {} }),
 };
 S.set.locs = S.set.locs && S.set.locs.length ? S.set.locs : DEF_LOCS;
+S.set.warn = S.set.warn || {};
 const saveDB = () => LS.set("fc:db", S.db);
 const saveOB = () => LS.set("fc:ob", S.ob);
 const saveSet = () => LS.set("fc:set", S.set);
@@ -67,71 +75,84 @@ const items = () => Object.values(S.db.items).filter(x => !x.deleted);
 const active = () => items().filter(x => x.status === "active");
 const products = () => Object.values(S.db.products).filter(x => !x.deleted);
 
-// ---------- 저장·동기화 ----------
-const TB = { products: "cvs_products", items: "cvs_items" };
+// ---------- 저장·동기화 (매장 코드) ----------
+const shared = () => !!(sb && S.store && S.store.code);
 function put(kind, row){
   row.updated_at = new Date().toISOString();
+  if (S.me) row.updated_by = S.me;
   S.db[kind][row.id] = row; saveDB();
-  if (S.user) { S.ob[kind + ":" + row.id] = { kind, id: row.id }; saveOB(); flushSoon(); }
+  if (shared()) { S.ob[kind + ":" + row.id] = { kind, id: row.id }; saveOB(); flushSoon(); }
 }
-let flT;
+let flT, flushing = false;
 const flushSoon = () => { clearTimeout(flT); flT = setTimeout(flush, 400); };
+const errTxt = e => { const m = (e && e.message) || String(e); return /no_store/.test(m) ? "매장 코드를 찾을 수 없어요" : /Failed to fetch|NetworkError|Load failed/.test(m) ? "인터넷 연결 확인" : m; };
 async function flush(){
-  if (!S.user || !sb || !navigator.onLine) { paintSync(); return; }
+  if (!shared() || !navigator.onLine) { paintSync(); return; }
+  if (flushing) { flushSoon(); return; }
   const keys = Object.keys(S.ob); if (!keys.length) { S.sync = "ok"; paintSync(); return; }
-  S.sync = "busy"; paintSync();
-  for (const kind of ["products", "items"]) {
-    const rows = keys.filter(k => S.ob[k].kind === kind).map(k => S.db[kind][S.ob[k].id]).filter(Boolean).map(r => ({ ...r, user_id: S.user.id }));
-    for (let i = 0; i < rows.length; i += 200) {
-      const part = rows.slice(i, i + 200);
-      const { error } = await sb.from(TB[kind]).upsert(part, { onConflict: "id" });
-      if (error) { S.sync = "err"; S.syncErr = error.message; paintSync(); return; }
-      part.forEach(r => delete S.ob[kind + ":" + r.id]);
-      saveOB();
+  flushing = true; S.sync = "busy"; paintSync();
+  try {
+    for (let i = 0; i < keys.length; i += 300) {
+      const part = keys.slice(i, i + 300), P = [], I = [];
+      part.forEach(k => { const o = S.ob[k], r = S.db[o.kind][o.id]; if (r) (o.kind === "products" ? P : I).push(r); });
+      const { error } = await sb.rpc("cvs_push", { p_code: S.store.code, p_products: P, p_items: I });
+      if (error) throw error;
+      part.forEach(k => delete S.ob[k]); saveOB();
     }
-  }
-  S.sync = Object.keys(S.ob).length ? "busy" : "ok"; paintSync();
+    S.sync = "ok"; ping();
+  } catch (e) { S.sync = "err"; S.syncErr = errTxt(e); }
+  flushing = false; paintSync();
 }
 function merge(kind, r){
   if (S.ob[kind + ":" + r.id]) return false;       // 내가 고친 게 아직 안 올라갔으면 내 것 유지
   const cur = S.db[kind][r.id];
-  if (cur && cur.updated_at && r.updated_at && cur.updated_at > r.updated_at) return false;
-  const { user_id, ...row } = r; S.db[kind][r.id] = row; return true;
+  if (cur && cur.updated_at && r.updated_at && new Date(cur.updated_at) > new Date(r.updated_at)) return false;
+  S.db[kind][r.id] = r; return true;
 }
+let pulling = false;
 async function pull(){
-  if (!S.user || !sb) return;
-  const since = new Date(Date.now() - 120 * 864e5).toISOString();
-  const get = async (t, f) => { const out = []; for (let off = 0; ; off += 1000) { let q = sb.from(t).select("*").range(off, off + 999); if (f) q = f(q); const { data, error } = await q; if (error) throw error; out.push(...data); if (data.length < 1000) break; } return out; };
+  if (!shared() || pulling || !navigator.onLine) return;
+  pulling = true;
   try {
-    const [ps, its] = await Promise.all([
-      get(TB.products),
-      get(TB.items, q => q.or(`status.eq.active,updated_at.gte.${since}`)),
-    ]);
-    ps.forEach(r => merge("products", r)); its.forEach(r => merge("items", r));
-    saveDB(); S.sync = "ok";
-  } catch (e) { S.sync = "err"; S.syncErr = e.message; }
-  render();
+    const { data, error } = await sb.rpc("cvs_pull", { p_code: S.store.code, p_since: LS.get("fc:since", null) });
+    if (error) throw error;
+    let n = 0;
+    (data.products || []).forEach(r => { if (merge("products", r)) n++; });
+    (data.items || []).forEach(r => { if (merge("items", r)) n++; });
+    if (data.store && data.store.name !== S.store.name) { S.store.name = data.store.name; LS.set("fc:store", S.store); n++; }
+    saveDB(); LS.set("fc:since", data.now);
+    if (!Object.keys(S.ob).length) S.sync = "ok";
+    if (n) softRender(); else paintSync();
+  } catch (e) { S.sync = "err"; S.syncErr = errTxt(e); paintSync(); }
+  pulling = false;
 }
-let chan;
-function subscribe(){
-  if (!sb || !S.user || chan) return;
-  chan = sb.channel("cvs-" + S.user.id);
-  ["products", "items"].forEach(kind => chan.on("postgres_changes", { event: "*", schema: "public", table: TB[kind], filter: `user_id=eq.${S.user.id}` }, p => {
-    if (p.new && p.new.id && merge(kind, p.new)) { saveDB(); softRender(); }
-  }));
-  chan.subscribe();
+// 다른 직원이 바꾸면 '바뀌었어요' 신호만 받아서 바로 가져와요 (Supabase 방송 채널, 이름은 매장 코드의 해시)
+let chan = null;
+async function codeTopic(code){
+  const norm = code.toUpperCase().replace(/[^A-Z0-9가-힣]/g, "");
+  const h = await crypto.subtle.digest("SHA-256", new TextEncoder().encode("freshcheck:" + norm));
+  return "fc-" + [...new Uint8Array(h)].slice(0, 12).map(b => b.toString(16).padStart(2, "0")).join("");
 }
+async function subscribe(){
+  if (!shared() || chan) return;
+  try {
+    chan = sb.channel(await codeTopic(S.store.code), { config: { broadcast: { self: false } } });
+    chan.on("broadcast", { event: "changed" }, () => pull()).subscribe();
+  } catch (e) { chan = null; }
+}
+function ping(){ if (chan) chan.send({ type: "broadcast", event: "changed", payload: { by: S.me || "" } }).catch(() => {}); }
+function unsubscribe(){ if (chan) { sb.removeChannel(chan); chan = null; } }
 function paintSync(){
   const el = $("#sync"); if (!el) return;
-  const m = !S.user ? ["local", "이 기기에만 저장"] : !navigator.onLine ? ["off", "오프라인 · 연결되면 올려요"] : S.sync === "err" ? ["err", "동기화 오류"] : S.sync === "busy" ? ["busy", "맞추는 중…"] : ["ok", "동기화됨"];
+  const m = !shared() ? ["local", "이 기기에만 저장"] : !navigator.onLine ? ["off", "오프라인 · 연결되면 올려요"] : S.sync === "err" ? ["err", "동기화 오류"] : S.sync === "busy" ? ["busy", "맞추는 중…"] : ["ok", "매장과 맞춰짐"];
   el.className = "sync " + m[0]; el.title = m[1] + (S.sync === "err" && S.syncErr ? ` (${S.syncErr})` : "");
 }
 
 // ---------- 유통기한 계산 ----------
-// lv: over(지남) · hot(곧, 설정한 분 안) · today · tmr · soon(설정한 일 안) · week · ok
+// lv: over(지남) · hot(곧, 설정한 분 안) · today · tmr · soon(분류별 기준 안) · week · ok
 function info(x, now = new Date()){
   const e = new Date(x.expires_at), ms = e - now, dd = calDiff(now, e);
-  let lv = ms < 0 ? "over" : ms <= S.set.leadMin * 6e4 ? "hot" : dd === 0 ? "today" : dd === 1 ? "tmr" : dd <= S.set.soonDays ? "soon" : dd <= 7 ? "week" : "ok";
+  let lv = ms < 0 ? "over" : ms <= S.set.leadMin * 6e4 ? "hot" : dd === 0 ? "today" : dd === 1 ? "tmr" : dd <= warnDays(x.category) ? "soon" : dd <= 7 ? "week" : "ok";
   return { e, ms, dd, lv };
 }
 function dur(ms){
@@ -154,11 +175,11 @@ const byExp = (a, b) => a.expires_at < b.expires_at ? -1 : a.expires_at > b.expi
 const NAV = [["today", "오늘", "◎"], ["list", "재고", "☰"], ["check", "점검", "✓"], ["stats", "기록", "▤"]];
 function render(){
   const app = $("#app");
-  if (sb && !S.user && S.mode !== "local") { app.innerHTML = loginHtml(); return; }
+  if (sb && !S.store && S.mode !== "local") { app.innerHTML = setupHtml(); return; }
   const ae = document.activeElement, keep = ae && ae.id === "q" ? { id: "q", s: ae.selectionStart } : null;
   app.innerHTML = `
   <header class="top">
-    <div class="brand"><span class="logo">신선<b>체크</b></span>${S.set.store ? `<span class="store">${esc(S.set.store)}</span>` : ""}</div>
+    <div class="brand"><span class="logo">신선<b>체크</b></span>${S.store ? `<span class="store">${esc(S.store.name)}</span>` : ""}${S.me ? `<span class="me">${esc(S.me)}</span>` : ""}</div>
     <div class="top-r"><span id="sync" class="sync"></span><span class="clock" id="clock">${hm(new Date())}</span><button class="ib" data-act="settings" aria-label="설정">⚙︎</button></div>
   </header>
   <nav class="tabs">${NAV.map(([k, t, i]) => `<button class="${S.view === k ? "on" : ""}" data-view="${k}"><i>${i}</i>${t}${k === "today" ? badge() : ""}</button>`).join("")}</nav>
@@ -178,7 +199,7 @@ function card(x, opt = {}){
   const c = cat(x.category), I = info(x), L = expLabel(x, I);
   return `<button class="card lv-${I.lv}" data-item="${x.id}">
     <span class="ce">${c.e}</span>
-    <span class="cm"><b>${esc(x.name)}</b><small>${esc(x.location || "위치 없음")} · ${x.qty}개${x.discount ? ` · <i class="tag dc">할인</i>` : ""}${opt.checked && x.checked_at && calDiff(new Date(x.checked_at), new Date()) === 0 ? ` · <i class="tag ok">확인 ${hm(new Date(x.checked_at))}</i>` : ""}</small></span>
+    <span class="cm"><b>${esc(x.name)}</b><small>${esc(x.location || "위치 없음")} · ${x.qty}개${x.discount ? ` · <i class="tag dc">할인</i>` : ""}${opt.checked && x.checked_at && calDiff(new Date(x.checked_at), new Date()) === 0 ? ` · <i class="tag ok">확인 ${hm(new Date(x.checked_at))}${x.checked_by ? " " + esc(x.checked_by) : ""}</i>` : ""}</small></span>
     <span class="cx"><b>${L.big}</b><small>${L.small}</small></span>
   </button>`;
 }
@@ -201,14 +222,14 @@ function todayHtml(){
     ${tile("over", "기한 지남", g.over.length, g.over.length ? "바로 빼 주세요" : "")}
     ${tile("today", "오늘", hotAll.length, g.hot.length ? `${S.set.leadMin < 60 ? S.set.leadMin + "분" : S.set.leadMin / 60 + "시간"} 안 ${g.hot.length}` : "")}
     ${tile("tmr", "내일", g.tmr.length, "")}
-    ${tile("soon", `${S.set.soonDays}일 안`, g.soon.length, "")}
+    ${tile("soon", "곧 끝남", g.soon.length, "분류별 기준")}
   </div>
   ${g.over.length ? `<div class="bulk"><span>기한 지난 ${g.over.length}건을 한 번에</span><button class="btn red sm" data-act="bulk-waste">모두 폐기 처리</button></div>` : ""}
   ${sec("over", "기한 지남 · 진열대에서 빼기", g.over)}
   ${sec("today", "오늘 폐기", hotAll, "할인 스티커는 카드 → 할인")}
   ${sec("tmr", "내일 폐기", g.tmr)}
-  ${sec("soon", `${S.set.soonDays}일 안`, g.soon, "앞으로 당겨 진열")}
-  ${!g.over.length && !hotAll.length && !g.tmr.length && !g.soon.length ? `<p class="calm">${S.set.soonDays}일 안에 끝나는 상품이 없어요. 전체 재고는 <a href="#" data-view="list">재고</a> 탭에서 볼 수 있어요.</p>` : ""}`;
+  ${sec("soon", "곧 끝남", g.soon, "앞으로 당겨 진열 · 기준은 설정에서")}
+  ${!g.over.length && !hotAll.length && !g.tmr.length && !g.soon.length ? `<p class="calm">곧 끝나는 상품이 없어요. 전체 재고는 <a href="#" data-view="list">재고</a> 탭에서 볼 수 있어요.</p>` : ""}`;
 }
 function emptyHtml(){
   return `<div class="empty"><div class="em-ic">🧾</div><h2>아직 등록된 상품이 없어요</h2>
@@ -223,6 +244,7 @@ function listHtml(){
   if (q) A = A.filter(x => (x.name || "").toLowerCase().includes(q) || (x.barcode || "").includes(q));
   if (S.fCat) A = A.filter(x => x.category === S.fCat);
   if (S.fLoc) A = A.filter(x => x.location === S.fLoc);
+  if (S.fPer) A = A.filter(x => info(x).dd <= S.fPer);
   A.sort(S.sort === "name" ? (a, b) => a.name.localeCompare(b.name, "ko") || byExp(a, b) : S.sort === "new" ? (a, b) => (b.created_at || "").localeCompare(a.created_at || "") : byExp);
   const used = new Set(active().map(x => x.category));
   return `
@@ -231,6 +253,7 @@ function listHtml(){
     <select id="f-loc"><option value="">모든 위치</option>${S.set.locs.map(l => `<option ${S.fLoc === l ? "selected" : ""}>${esc(l)}</option>`).join("")}</select>
     <select id="f-sort"><option value="exp" ${S.sort === "exp" ? "selected" : ""}>기한 빠른 순</option><option value="name" ${S.sort === "name" ? "selected" : ""}>이름 순</option><option value="new" ${S.sort === "new" ? "selected" : ""}>최근 등록 순</option></select>
   </div>
+  <div class="seg sm">${[[0, "전체"], [7, "7일 안"], [30, "30일 안"], [90, "90일 안"]].map(([d, t]) => `<button class="${S.fPer === d ? "on" : ""}" data-fper="${d}">${t}</button>`).join("")}</div>
   <div class="chips scroll"><button class="chip ${!S.fCat ? "on" : ""}" data-fcat="">전체 ${active().length}</button>${CATS.filter(c => used.has(c.k)).map(c => `<button class="chip ${S.fCat === c.k ? "on" : ""}" data-fcat="${c.k}">${c.e} ${c.n} ${active().filter(x => x.category === c.k).length}</button>`).join("")}</div>
   ${A.length ? `<div class="cards">${A.map(x => card(x)).join("")}</div>` : `<p class="calm">${active().length ? "조건에 맞는 상품이 없어요." : "등록된 재고가 없어요. 아래 ＋등록을 눌러 시작해요."}</p>`}`;
 }
@@ -284,18 +307,52 @@ function statsHtml(){
     <section class="panel"><h3>많이 버린 상품</h3>${top.length ? top.map((p, i) => `<div class="trow"><span><em>${i + 1}</em> ${cat(p.c).e} ${esc(p.n)}</span><b>${p.w}개</b><small>${p.v ? won(p.v) : ""}</small></div>`).join("") : `<p class="note">아직 기록이 없어요.</p>`}</section>
   </div>
   <section class="panel"><h3>처리 기록 <small class="note">최근 40건 · 눌러서 되돌리기</small></h3>
-    ${log.length ? log.map(x => `<button class="lrow" data-reopen="${x.id}"><span class="st st-${x.status}">${STATUS[x.status][1]} ${STATUS[x.status][0]}</span><span>${cat(x.category).e} ${esc(x.name)} <small>${x.qty}개</small></span><small>${md(new Date(x.done_at))} ${hm(new Date(x.done_at))}</small></button>`).join("") : `<p class="note">판매·폐기·반품 처리한 기록이 여기에 쌓여요.</p>`}
+    ${log.length ? log.map(x => `<button class="lrow" data-reopen="${x.id}"><span class="st st-${x.status}">${STATUS[x.status][1]} ${STATUS[x.status][0]}</span><span>${cat(x.category).e} ${esc(x.name)} <small>${x.qty}개</small></span><small>${md(new Date(x.done_at))} ${hm(new Date(x.done_at))}${x.done_by ? `<br>${esc(x.done_by)}` : ""}</small></button>`).join("") : `<p class="note">판매·폐기·반품 처리한 기록이 여기에 쌓여요.</p>`}
   </section>`;
 }
 
-function loginHtml(){
+function setupHtml(){
+  const inv = new URLSearchParams(location.search).get("store") || "";
+  const tab = S.setupTab || (inv ? "join" : "join");
   return `<div class="login"><div class="lg-card">
     <div class="logo big">신선<b>체크</b></div>
-    <p class="note">편의점 유통기한·폐기 시간 관리<br>다른 개인 앱(Money📖 등)과 같은 계정으로 로그인해요.</p>
-    <form id="login-f"><input id="em" type="email" placeholder="이메일" autocomplete="username" required><input id="pw" type="password" placeholder="비밀번호" autocomplete="current-password" required>
-    <button class="btn primary wide" type="submit">로그인</button></form>
-    <button class="btn ghost wide" data-act="local">로그인 없이 이 기기에서만 쓰기</button>
+    <p class="note">편의점 유통기한·폐기 시간 관리<br>같은 <b>매장 코드</b>를 넣은 직원끼리 재고를 함께 봐요. 로그인은 없어요.</p>
+    <div class="seg wide">${[["join", "매장 코드로 들어가기"], ["new", "새 매장 만들기"]].map(([k, t]) => `<button class="${tab === k ? "on" : ""}" data-setup="${k}">${t}</button>`).join("")}</div>
+    ${tab === "join" ? `
+    <form id="join-f">
+      <label class="fl">매장 코드<input id="j-code" value="${esc(inv)}" placeholder="점장님·동료에게 받은 코드" autocapitalize="characters" autocomplete="off" required></label>
+      <label class="fl">내 이름<input id="j-me" value="${esc(S.me)}" placeholder="예: 민준 (누가 등록·폐기했는지 보여요)" maxlength="12" required></label>
+      <button class="btn primary wide" type="submit">들어가기</button>
+    </form>` : `
+    <form id="new-f">
+      <label class="fl">매장 이름<input id="n-name" placeholder="예: ○○역점" maxlength="20" required></label>
+      <label class="fl">매장 코드 <small>(다른 직원이 이 코드로 들어와요)</small><div class="ig"><input id="n-code" value="${S.newCode || (S.newCode = makeCode())}" autocapitalize="characters" autocomplete="off" required><button type="button" class="btn ghost" data-act="new-code">다시</button></div></label>
+      <label class="fl">내 이름<input id="n-me" value="${esc(S.me)}" placeholder="예: 민준" maxlength="12" required></label>
+      <button class="btn primary wide" type="submit">만들기</button>
+      <p class="note small">코드를 아는 사람은 누구나 이 매장 재고를 보고 고칠 수 있어요. 짐작하기 어려운 코드로 두고, 함께 일하는 직원에게만 알려 주세요.</p>
+    </form>`}
+    <button class="btn ghost wide" data-act="local">매장 없이 이 기기에서만 쓰기</button>
   </div></div>`;
+}
+function makeCode(){   // 헷갈리는 글자(0/O, 1/I/L) 뺀 10자리
+  const A = "ABCDEFGHJKMNPQRSTUVWXYZ23456789", r = crypto.getRandomValues(new Uint8Array(10));
+  const c = [...r].map(b => A[b % A.length]).join("");
+  return `${c.slice(0, 4)}-${c.slice(4, 7)}-${c.slice(7)}`;
+}
+async function enterStore(store, code, me){
+  const localN = items().filter(x => !LS.get("fc:demo", []).includes("items:" + x.id)).length;
+  // 예시 데이터는 버리고, 이 기기에만 적어 둔 게 있으면 매장에 올릴지 물어봐요
+  LS.get("fc:demo", []).forEach(k => { const [kind, id] = k.split(":"); delete S.db[kind][id]; }); LS.set("fc:demo", []);
+  const upload = localN && confirm(`이 기기에만 적어 둔 기록 ${localN}건이 있어요. '${store.name}' 매장에 함께 올릴까요?\n(취소하면 이 기기 기록은 지워요)`);
+  if (!upload) S.db = { products: {}, items: {} };
+  S.store = { code, id: store.id, name: store.name }; S.me = me; S.mode = "";
+  LS.set("fc:store", S.store); LS.set("fc:me", me); LS.set("fc:mode", ""); LS.set("fc:since", null);
+  S.ob = {};
+  if (upload) { Object.values(S.db.products).forEach(r => S.ob["products:" + r.id] = { kind: "products", id: r.id }); Object.values(S.db.items).forEach(r => S.ob["items:" + r.id] = { kind: "items", id: r.id }); }
+  saveDB(); saveOB();
+  if (location.search) history.replaceState(null, "", location.pathname);
+  render(); await flush(); await pull(); subscribe(); render();
+  toast(`${store.name}에 들어왔어요`);
 }
 
 // ---------- 창(모달) ----------
@@ -336,7 +393,8 @@ function openItem(id){
       <span class="sp"></span>
       <button class="chip danger" data-act="del">삭제</button>
     </div>`}
-    ${x.note ? `<p class="note">📝 ${esc(x.note)}</p>` : ""}`, "item");
+    ${x.note ? `<p class="note">📝 ${esc(x.note)}</p>` : ""}
+    <p class="note small who">${x.created_at ? `등록 ${md(new Date(x.created_at))} ${hm(new Date(x.created_at))}${x.created_by ? " · " + esc(x.created_by) : ""}` : ""}${x.updated_by && x.updated_by !== x.created_by ? ` · 마지막 수정 ${esc(x.updated_by)}` : ""}${x.done_by ? ` · ${STATUS[x.status] ? STATUS[x.status][0] : "처리"} ${esc(x.done_by)}` : ""}</p>`, "item");
 }
 function doneItem(kind){
   const x = S.db.items[S.cur]; if (!x) return;
@@ -344,10 +402,10 @@ function doneItem(kind){
   const now = new Date().toISOString(), before = { ...x };
   let closedId = x.id;
   if (n < x.qty) {   // 일부만 → 처리한 만큼 새 줄로 떼어 기록
-    const part = { ...x, id: uid(), qty: n, status: kind, done_at: now, created_at: now };
+    const part = { ...x, id: uid(), qty: n, status: kind, done_at: now, done_by: S.me || null, created_at: now };
     closedId = part.id; put("items", part);
     put("items", { ...x, qty: x.qty - n });
-  } else put("items", { ...x, status: kind, done_at: now });
+  } else put("items", { ...x, status: kind, done_at: now, done_by: S.me || null });
   closeModal();
   toast(`${x.name} ${n}개 ${STATUS[kind][0]} 처리`, () => {
     if (closedId !== before.id) put("items", { ...S.db.items[closedId], deleted: true });
@@ -357,13 +415,14 @@ function doneItem(kind){
 
 // 등록·수정 창
 function blankForm(base){
-  const c = base && base.category ? base.category : "dosirak";
+  const c = base && base.category ? base.category : S.set.lastCat || "snack";
   return { id: null, barcode: "", name: "", category: c, qty: 1, location: S.set.lastLoc || S.set.locs[0], price: "", note: "", date: ymd(addDays(new Date(), cat(c).d)), time: "", has_time: !!cat(c).fresh, ...(base || {}) };
 }
 function openForm(f){
   S.form = f;
   const isEdit = !!f.id, prods = products().sort((a, b) => a.name.localeCompare(b.name, "ko"));
-  const today = new Date(), dq = [[0, "오늘"], [1, "내일"], [2, "+2일"], [3, "+3일"], [7, "+7일"], [30, "+1달"]];
+  const fresh = !!cat(f.category).fresh || cat(f.category).d <= 10;
+  const dq = fresh ? [["d", 0, "오늘"], ["d", 1, "내일"], ["d", 2, "+2일"], ["d", 3, "+3일"], ["d", 7, "+7일"]] : [["d", 7, "+7일"], ["m", 1, "+1달"], ["m", 3, "+3달"], ["m", 6, "+6달"], ["m", 12, "+1년"]];
   const P = f.product_id && S.db.products[f.product_id];
   openModal(`
   <h2>${isEdit ? "재고 수정" : "상품 등록"}</h2>
@@ -375,8 +434,8 @@ function openForm(f){
     <div id="f-known">${P ? knownHtml(P) : ""}</div>
     <div class="fl"><span>분류</span><div class="chips wrap" id="f-cats">${CATS.map(c => `<button type="button" class="chip ${f.category === c.k ? "on" : ""}" data-cat="${c.k}">${c.e} ${c.n}</button>`).join("")}</div></div>
     <div class="fl"><span>유통기한 ${f.has_time ? "· 폐기 시각" : ""}</span>
-      <div class="chips" id="f-dq">${dq.map(([n, t]) => `<button type="button" class="chip ${f.date === ymd(addDays(today, n)) ? "on" : ""}" data-dq="${n}">${t}</button>`).join("")}</div>
-      <div class="ig dt"><input id="f-date" type="date" value="${f.date}" required><input id="f-time" type="time" value="${f.time}" ${f.has_time ? "" : "hidden"}><label class="tgl"><input type="checkbox" id="f-ht" ${f.has_time ? "checked" : ""}> 시각까지</label></div>
+      <div class="chips" id="f-dq">${dq.map(([u, n, t]) => `<button type="button" class="chip ${f.date === quickDate(u, n) ? "on" : ""}" data-dq="${u}${n}">${t}</button>`).join("")}</div>
+      <div class="ig dt"><input id="f-dnum" inputmode="numeric" maxlength="8" placeholder="숫자로: 270315" title="표시된 날짜를 6자리(YYMMDD)나 8자리로"><input id="f-date" type="date" value="${f.date}" required><input id="f-time" type="time" value="${f.time}" ${f.has_time ? "" : "hidden"}><label class="tgl"><input type="checkbox" id="f-ht" ${f.has_time ? "checked" : ""}> 시각까지</label></div>
       ${f.has_time ? `<div class="chips" id="f-tq">${["00:00", "06:00", "09:00", "12:00", "15:00", "18:00", "21:00", "23:59"].map(t => `<button type="button" class="chip sm ${f.time === t ? "on" : ""}" data-tq="${t}">${t}</button>`).join("")}</div>` : ""}
       <small class="note" id="f-explbl">${expPreview(f)}</small>
     </div>
@@ -388,6 +447,15 @@ function openForm(f){
     <label class="fl"><span>메모 <small>(선택)</small></span><input id="f-note" placeholder="예: 2층 선반 뒤쪽" value="${esc(f.note)}"></label>
     <div class="row end">${isEdit ? `<button type="button" class="btn ghost" data-act="close">취소</button><button class="btn primary" type="submit">저장</button>` : `<button type="button" class="btn ghost" data-act="save-more">저장하고 계속</button><button class="btn primary" type="submit">저장</button>`}</div>
   </form>`, "form");
+}
+function quickDate(u, n){ const d = new Date(); if (u === "m") { const day = d.getDate(); d.setDate(1); d.setMonth(d.getMonth() + n); d.setDate(Math.min(day, new Date(d.getFullYear(), d.getMonth() + 1, 0).getDate())); } else d.setDate(d.getDate() + n); return ymd(d); }
+function parseDnum(v){
+  const s = v.replace(/\D/g, ""); let y, m, d;
+  if (s.length === 6) { y = 2000 + +s.slice(0, 2); m = +s.slice(2, 4); d = +s.slice(4, 6); }
+  else if (s.length === 8) { y = +s.slice(0, 4); m = +s.slice(4, 6); d = +s.slice(6, 8); }
+  else return null;
+  const x = new Date(y, m - 1, d);
+  return x.getMonth() === m - 1 && x.getDate() === d ? ymd(x) : null;
 }
 function knownHtml(p){
   const L = [];
@@ -443,9 +511,9 @@ function saveForm(more){
   p = { ...(p || { id: uid(), deleted: false }), name: f.name, barcode: f.barcode || (p && p.barcode) || null, category: f.category, price: price ?? (p && p.price) ?? null, shelf_days: f.id ? (p && p.shelf_days) ?? shelf : shelf, shelf_hour: hasTime ? e.getHours() : null };
   put("products", p);
   const now = new Date().toISOString();
-  const base = f.id ? S.db.items[f.id] : { id: uid(), status: "active", discount: false, created_at: now, deleted: false };
+  const base = f.id ? S.db.items[f.id] : { id: uid(), status: "active", discount: false, created_at: now, created_by: S.me || null, deleted: false };
   put("items", { ...base, product_id: p.id, barcode: f.barcode || null, name: f.name, category: f.category, price, qty: f.qty, location: f.location || null, expires_at: e.toISOString(), has_time: hasTime, note: f.note || null });
-  S.set.lastLoc = f.location; saveSet();
+  S.set.lastLoc = f.location; S.set.lastCat = f.category; saveSet();
   if (more) {
     toast(`${f.name} ${f.qty}개 등록 · 다음 상품`);
     openForm(blankForm({ category: f.category, location: f.location, date: f.date, time: f.time, has_time: f.has_time }));
@@ -502,20 +570,29 @@ function onCode(code){
 function settingsHtml(){
   const n = items().length;
   return `<h2>설정</h2>
-  <div class="srow"><span>매장 이름<small class="note">머리말에 보여요 (예: ○○점)</small></span><input id="s-store" value="${esc(S.set.store)}" placeholder="예: 역삼점"></div>
+  ${S.store ? `<div class="store-box"><div><small>매장</small><input id="s-store" value="${esc(S.store.name)}" maxlength="20"></div>
+    <div><small>매장 코드</small><b class="code">${esc(S.store.code)}</b></div>
+    <div class="row wrap"><button class="chip" data-act="invite">📤 초대 링크 보내기</button><button class="chip" data-act="copy-code">코드 복사</button><button class="chip" data-act="sync-now">↻ 지금 맞추기</button></div>
+    <small class="note">${S.sync === "err" ? `⚠︎ ${esc(S.syncErr || "동기화 오류")}` : Object.keys(S.ob).length ? `올릴 변경 ${Object.keys(S.ob).length}건 대기 중` : "다른 직원 기기와 맞춰져 있어요"}</small></div>` : `<div class="store-box"><small class="note">지금은 이 기기에만 저장하고 있어요. 매장 코드를 만들거나 받으면 직원끼리 함께 볼 수 있어요.</small><div class="row"><button class="btn primary sm" data-act="to-setup">매장 코드 설정</button></div></div>`}
+  <div class="srow"><span>내 이름<small class="note">등록·폐기·점검할 때 함께 기록돼요</small></span><input id="s-me" value="${esc(S.me)}" maxlength="12" placeholder="예: 민준"></div>
   <div class="srow"><span>'곧 폐기' 기준<small class="note">이 시간 안에 끝나는 상품을 빨갛게, 알림도 이때</small></span><select id="s-lead">${[30, 60, 120, 180].map(m => `<option value="${m}" ${S.set.leadMin === m ? "selected" : ""}>${m < 60 ? m + "분" : m / 60 + "시간"} 전</option>`).join("")}</select></div>
-  <div class="srow"><span>'임박' 기준<small class="note">오늘 화면에 모아 보는 기간</small></span><select id="s-soon">${[2, 3, 5, 7].map(d => `<option value="${d}" ${S.set.soonDays === d ? "selected" : ""}>${d}일 안</option>`).join("")}</select></div>
+  <details class="srow col warn-set"><summary><span>'곧 끝남' 기준 (분류별)<small class="note">유통기한이 이 날짜 안으로 들어오면 오늘 화면에 모아 보여요</small></span></summary>
+    <div class="warn-grid">${CATS.filter(c => !c.fresh).map(c => `<label><span>${c.e} ${c.n}</span><select data-warn="${c.k}">${[1, 2, 3, 5, 7, 14, 30, 60, 90].map(d => `<option value="${d}" ${warnDays(c.k) === d ? "selected" : ""}>${d}일 전</option>`).join("")}</select></label>`).join("")}</div>
+    <small class="note">도시락·김밥·샌드위치·샐러드는 위의 '곧 폐기' 시간 기준을 따라요.</small></details>
   <div class="srow"><span>폐기 알림<small class="note">앱을 열어 두면 곧 폐기·기한 지남을 알려 드려요</small></span><button class="chip ${S.set.notify ? "on" : ""}" data-act="notify">${S.set.notify ? "켜짐" : "꺼짐"}</button></div>
   <div class="srow col"><span>진열 위치<small class="note">쉼표로 구분해요</small></span><input id="s-locs" value="${esc(S.set.locs.join(", "))}"></div>
   <div class="srow"><span>데이터<small class="note">재고 ${active().length}건 · 전체 기록 ${n}건</small></span><span><button class="chip" data-act="export">CSV 내보내기</button> <button class="chip" data-act="backup">백업(JSON)</button> <label class="chip">불러오기<input type="file" id="s-import" accept=".json,application/json" hidden></label></span></div>
   ${LS.get("fc:demo", []).length ? `<div class="srow"><span>예시 데이터<small class="note">둘러보기로 넣은 상품·기록</small></span><button class="chip danger" data-act="demo-clear">모두 지우기</button></div>` : ""}
-  <div class="srow"><span>계정<small class="note">${S.user ? esc(S.user.email) + " · 기기끼리 실시간으로 맞춰요" : "로그인 없이 이 기기에만 저장 중"}</small></span>${S.user ? `<button class="chip" data-act="logout">로그아웃</button>` : sb ? `<button class="chip" data-act="to-login">로그인하고 동기화</button>` : ""}</div>
+  ${S.store ? `<div class="srow"><span>이 기기에서 매장 나가기<small class="note">매장 데이터는 그대로 남아요. 코드로 다시 들어올 수 있어요</small></span><button class="chip danger" data-act="leave">나가기</button></div>` : ""}
   <p class="note small">유통기한 정보는 상품 표시를 기준으로 직접 확인해 주세요. 이 앱은 매장 시스템(POS)과 연결돼 있지 않은 개인 메모용이에요.</p>
   <div class="row end"><button class="btn primary" data-act="save-set">완료</button></div>`;
 }
 function saveSettings(){
-  S.set.store = $("#s-store").value.trim();
-  S.set.leadMin = +$("#s-lead").value; S.set.soonDays = +$("#s-soon").value;
+  S.set.leadMin = +$("#s-lead").value;
+  document.querySelectorAll("[data-warn]").forEach(el => { S.set.warn[el.dataset.warn] = +el.value; });
+  const me = $("#s-me").value.trim(); if (me) { S.me = me; LS.set("fc:me", me); }
+  const sn = $("#s-store") && $("#s-store").value.trim();
+  if (S.store && sn && sn !== S.store.name) { S.store.name = sn; LS.set("fc:store", S.store); sb.rpc("cvs_store_rename", { p_code: S.store.code, p_name: sn }).then(({ error }) => { if (!error) ping(); }); }
   const locs = $("#s-locs").value.split(",").map(s => s.trim()).filter(Boolean);
   S.set.locs = locs.length ? [...new Set(locs)] : DEF_LOCS;
   saveSet(); closeModal(); toast("저장했어요");
@@ -605,12 +682,14 @@ document.addEventListener("click", e => {
   if (D.q) { const i = $("#dq"), x = S.db.items[S.cur]; i.value = Math.max(1, Math.min(x.qty, (+i.value || 1) + +D.q)); return; }
   if (D.fq) { const i = $("#f-qty"); i.value = Math.max(1, (+i.value || 1) + +D.fq); return; }
   if (D.cat) { readForm(); S.form.category = D.cat; const c = cat(D.cat); S.form.has_time = !!c.fresh; if (!S.form.id && !S.form.product_id) S.form.date = ymd(addDays(new Date(), c.d)); openForm(S.form); return; }
-  if (D.dq != null && S.form) { readForm(); S.form.date = ymd(addDays(new Date(), +D.dq)); openForm(S.form); return; }
+  if (D.dq != null && S.form) { readForm(); S.form.date = quickDate(D.dq[0], +D.dq.slice(1)); openForm(S.form); return; }
   if (D.tq && S.form) { readForm(); S.form.time = D.tq; openForm(S.form); return; }
   if (D.loc && S.form) { readForm(); S.form.location = D.loc; document.querySelectorAll("#f-locs .chip").forEach(b => b.classList.toggle("on", b === t)); return; }
   if (D.fcat != null) { S.fCat = D.fcat; render(); return; }
-  if (D.chk) { const x = S.db.items[D.chk], on = x.checked_at && calDiff(new Date(x.checked_at), new Date()) === 0; put("items", { ...x, checked_at: on ? null : new Date().toISOString() }); render(); return; }
-  if (D.chkall) { const now = new Date().toISOString(); active().filter(x => (x.location || "위치 없음") === D.chkall).forEach(x => put("items", { ...x, checked_at: now })); render(); return; }
+  if (D.fper != null) { S.fPer = +D.fper; render(); return; }
+  if (D.setup) { S.setupTab = D.setup; render(); return; }
+  if (D.chk) { const x = S.db.items[D.chk], on = x.checked_at && calDiff(new Date(x.checked_at), new Date()) === 0; put("items", { ...x, checked_at: on ? null : new Date().toISOString(), checked_by: on ? null : S.me || null }); render(); return; }
+  if (D.chkall) { const now = new Date().toISOString(); active().filter(x => (x.location || "위치 없음") === D.chkall).forEach(x => put("items", { ...x, checked_at: now, checked_by: S.me || null })); render(); return; }
   if (D.sdays) { S.statDays = +D.sdays; render(); return; }
   if (D.reopen) { openItem(D.reopen); return; }
   switch (D.act) {
@@ -650,14 +729,30 @@ document.addEventListener("click", e => {
       LS.set("fc:demo", []); closeModal(); toast("예시 데이터를 지웠어요"); break;
     }
     case "local": S.mode = "local"; LS.set("fc:mode", "local"); render(); break;
-    case "to-login": S.mode = ""; LS.set("fc:mode", ""); closeModal(); break;
-    case "logout": if (!confirm("로그아웃할까요? 이 기기에 저장된 내용은 남아 있어요.")) return; sb.auth.signOut(); closeModal(); break;
+    case "to-setup": S.mode = ""; LS.set("fc:mode", ""); closeModal(); break;
+    case "new-code": S.newCode = makeCode(); $("#n-code").value = S.newCode; break;
+    case "copy-code": navigator.clipboard && navigator.clipboard.writeText(S.store.code).then(() => toast("매장 코드를 복사했어요")); break;
+    case "invite": {
+      const url = `${location.origin}${location.pathname}?store=${encodeURIComponent(S.store.code)}`;
+      const text = `신선체크 '${S.store.name}' 매장에 들어와 주세요\n매장 코드: ${S.store.code}\n${url}`;
+      if (navigator.share) navigator.share({ title: "신선체크 초대", text }).catch(() => {});
+      else if (navigator.clipboard) navigator.clipboard.writeText(text).then(() => toast("초대 문구를 복사했어요 · 카톡에 붙여 넣어요"));
+      break;
+    }
+    case "sync-now": flush().then(pull).then(() => { if (S.modal === "set") openModal(settingsHtml(), "set"); toast(S.sync === "err" ? "맞추지 못했어요: " + S.syncErr : "매장과 맞췄어요"); }); break;
+    case "leave": {
+      if (Object.keys(S.ob).length && !confirm(`아직 못 올린 변경 ${Object.keys(S.ob).length}건이 있어요. 그래도 나갈까요?`)) return;
+      if (!confirm(`'${S.store.name}' 매장에서 나갈까요? 이 기기의 기록은 지워지고, 매장 데이터는 남아요.`)) return;
+      unsubscribe(); S.store = null; S.db = { products: {}, items: {} }; S.ob = {}; S.mode = "";
+      ["fc:store", "fc:since"].forEach(k => localStorage.removeItem(k)); saveDB(); saveOB(); closeModal(); break;
+    }
   }
 });
 document.addEventListener("input", e => {
   const t = e.target;
   if (t.id === "q") { S.q = t.value; const m = $("#main"); if (m) { m.innerHTML = listHtml(); const q = $("#q"); q.focus(); q.setSelectionRange(q.value.length, q.value.length); } return; }
-  if (S.form && ["f-date", "f-time"].includes(t.id)) { readForm(); const l = $("#f-explbl"); if (l) l.innerHTML = expPreview(S.form); document.querySelectorAll("#f-dq .chip").forEach(b => b.classList.toggle("on", S.form.date === ymd(addDays(new Date(), +b.dataset.dq)))); }
+  if (t.id === "f-dnum" && S.form) { const d = parseDnum(t.value); t.classList.toggle("bad", t.value.length >= 6 && !d); if (d) { $("#f-date").value = d; t.classList.add("ok"); } else t.classList.remove("ok"); }
+  if (S.form && ["f-date", "f-time", "f-dnum"].includes(t.id)) { readForm(); const l = $("#f-explbl"); if (l) l.innerHTML = expPreview(S.form); document.querySelectorAll("#f-dq .chip").forEach(b => b.classList.toggle("on", S.form.date === quickDate(b.dataset.dq[0], +b.dataset.dq.slice(1)))); }
 });
 document.addEventListener("change", e => {
   const t = e.target;
@@ -671,10 +766,17 @@ document.addEventListener("change", e => {
 document.addEventListener("submit", async e => {
   e.preventDefault();
   if (e.target.id === "item-f") { saveForm(false); return; }
-  if (e.target.id === "login-f") {
-    const b = e.target.querySelector("button"); b.disabled = true; b.textContent = "로그인 중…";
-    const { error } = await sb.auth.signInWithPassword({ email: $("#em").value.trim(), password: $("#pw").value });
-    if (error) { b.disabled = false; b.textContent = "로그인"; toast("로그인하지 못했어요: " + error.message); }
+  if (e.target.id === "join-f" || e.target.id === "new-f") {
+    const isNew = e.target.id === "new-f", b = e.target.querySelector("button[type=submit]");
+    const code = $(isNew ? "#n-code" : "#j-code").value.trim().toUpperCase(), me = $(isNew ? "#n-me" : "#j-me").value.trim();
+    if (code.replace(/[^A-Z0-9가-힣]/g, "").length < 6) { toast("매장 코드는 글자·숫자 6자 이상이에요"); return; }
+    b.disabled = true; const label = b.textContent; b.textContent = "확인 중…";
+    const { data, error } = isNew ? await sb.rpc("cvs_store_create", { p_code: code, p_name: $("#n-name").value.trim() }) : await sb.rpc("cvs_store_join", { p_code: code });
+    b.disabled = false; b.textContent = label;
+    if (error) { toast(/code_taken/.test(error.message) ? "이미 쓰는 코드예요. '다시'를 눌러 바꿔 주세요" : "연결하지 못했어요: " + errTxt(error)); return; }
+    if (!data) { toast("그런 매장 코드가 없어요. 다시 확인해 주세요"); return; }
+    S.newCode = null; S.setupTab = null;
+    enterStore(data, code, me);
   }
 });
 document.addEventListener("keydown", e => {
@@ -683,33 +785,20 @@ document.addEventListener("keydown", e => {
 });
 addEventListener("online", flush);
 addEventListener("offline", paintSync);
-document.addEventListener("visibilitychange", () => { if (!document.hidden) { pull(); softRender(); checkAlerts(); } });
+document.addEventListener("visibilitychange", () => { if (!document.hidden) { flush(); pull(); softRender(); checkAlerts(); } });
 
 // 시계·카운트다운 (30초마다)
 setInterval(() => {
   const c = $("#clock"); if (c) c.textContent = hm(new Date());
   if (!document.hidden && (S.view === "today" || S.view === "check")) softRender();
+  if (!document.hidden) { if (Object.keys(S.ob).length) flush(); pull(); }   // 방송을 놓쳐도 30초 안에는 맞춰져요
   checkAlerts();
 }, 30000);
 
 // ---------- 시작 ----------
 async function boot(){
-  if (sb) {
-    const { data } = await sb.auth.getSession();
-    S.user = data.session ? data.session.user : null;
-    sb.auth.onAuthStateChange((ev, session) => {
-      const u = session ? session.user : null;
-      if (u && (!S.user || S.user.id !== u.id)) {
-        S.user = u; S.mode = ""; LS.set("fc:mode", "");
-        // 로그인 전 이 기기에 적어 둔 것도 올려요
-        Object.values(S.db.products).forEach(r => S.ob["products:" + r.id] = { kind: "products", id: r.id });
-        Object.values(S.db.items).forEach(r => S.ob["items:" + r.id] = { kind: "items", id: r.id });
-        saveOB(); flush().then(pull); subscribe(); render();
-      } else if (!u && S.user) { S.user = null; if (chan) { sb.removeChannel(chan); chan = null; } render(); }
-    });
-  }
   render();
-  if (S.user) { flush().then(pull); subscribe(); }
+  if (shared()) { flush().then(pull); subscribe(); }
   checkAlerts();
 }
 boot();
