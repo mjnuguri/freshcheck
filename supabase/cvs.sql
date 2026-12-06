@@ -2,9 +2,6 @@
 -- 같은 매장 코드를 넣은 기기끼리 같은 재고를 봐요. 코드는 해시로만 저장해요.
 -- 표는 직접 읽고 쓸 수 없고(RLS 켜고 정책 없음), 아래 함수(security definer)로만 드나들어요.
 
-drop table if exists public.cvs_items;
-drop table if exists public.cvs_products;
-
 create table if not exists public.cvs_stores (
   id uuid primary key default gen_random_uuid(),
   code_hash text not null unique,
@@ -12,7 +9,7 @@ create table if not exists public.cvs_stores (
   created_at timestamptz not null default now()
 );
 
-create table public.cvs_products (
+create table if not exists public.cvs_products (
   id uuid primary key,
   store_id uuid not null references public.cvs_stores(id) on delete cascade,
   barcode text,
@@ -26,9 +23,9 @@ create table public.cvs_products (
   updated_at timestamptz not null default now(),
   synced_at timestamptz not null default now()
 );
-create index cvs_products_store on public.cvs_products(store_id, synced_at);
+create index if not exists cvs_products_store on public.cvs_products(store_id, synced_at);
 
-create table public.cvs_items (
+create table if not exists public.cvs_items (
   id uuid primary key,
   store_id uuid not null references public.cvs_stores(id) on delete cascade,
   product_id uuid,
@@ -54,8 +51,8 @@ create table public.cvs_items (
   updated_at timestamptz not null default now(),
   synced_at timestamptz not null default now()
 );
-create index cvs_items_store on public.cvs_items(store_id, synced_at);
-create index cvs_items_active on public.cvs_items(store_id, status, expires_at);
+create index if not exists cvs_items_store on public.cvs_items(store_id, synced_at);
+create index if not exists cvs_items_active on public.cvs_items(store_id, status, expires_at);
 
 alter table public.cvs_stores enable row level security;
 alter table public.cvs_products enable row level security;
@@ -151,3 +148,5 @@ end $$;
 revoke all on function public.cvs_store_of(text) from public, anon, authenticated;
 grant execute on function public.cvs_store_create(text, text), public.cvs_store_join(text), public.cvs_store_rename(text, text),
   public.cvs_pull(text, timestamptz), public.cvs_push(text, jsonb, jsonb) to anon, authenticated;
+
+grant select, insert, update, delete on public.cvs_stores, public.cvs_products, public.cvs_items to service_role;

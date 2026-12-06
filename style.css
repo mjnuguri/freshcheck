@@ -294,3 +294,14 @@ label.chip{cursor:pointer}
 #f-dnum.bad{border-color:var(--red);background:var(--red-l)}
 .who{margin-top:10px;color:var(--mute)}
 .who:empty{display:none}
+
+/* 앱 밖 알림 */
+.push-box{border:1px solid var(--line);border-radius:14px;padding:0 12px;margin:10px 0}
+.push-box.on{border-color:var(--sky);background:var(--sky-ll)}
+.push-box>.srow{border-bottom:0}
+.push-opts{display:grid;gap:9px;padding:2px 0 12px;font-size:.86rem}
+.push-opts .tgl{white-space:normal;flex-wrap:wrap}
+.push-opts input[type=time]{height:32px;border:1px solid var(--line);border-radius:8px;padding:0 6px;background:#fff}
+.push-opts .shift{display:flex;align-items:center;gap:6px;flex-wrap:wrap;font-weight:600}
+.push-opts .shift small{flex-basis:100%;font-weight:400}
+.push-opts>.chip{justify-self:start}

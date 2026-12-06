@@ -579,7 +579,8 @@ function settingsHtml(){
   <details class="srow col warn-set"><summary><span>'곧 끝남' 기준 (분류별)<small class="note">유통기한이 이 날짜 안으로 들어오면 오늘 화면에 모아 보여요</small></span></summary>
     <div class="warn-grid">${CATS.filter(c => !c.fresh).map(c => `<label><span>${c.e} ${c.n}</span><select data-warn="${c.k}">${[1, 2, 3, 5, 7, 14, 30, 60, 90].map(d => `<option value="${d}" ${warnDays(c.k) === d ? "selected" : ""}>${d}일 전</option>`).join("")}</select></label>`).join("")}</div>
     <small class="note">도시락·김밥·샌드위치·샐러드는 위의 '곧 폐기' 시간 기준을 따라요.</small></details>
-  <div class="srow"><span>폐기 알림<small class="note">앱을 열어 두면 곧 폐기·기한 지남을 알려 드려요</small></span><button class="chip ${S.set.notify ? "on" : ""}" data-act="notify">${S.set.notify ? "켜짐" : "꺼짐"}</button></div>
+  <div class="srow"><span>앱을 열어 둘 때 알림<small class="note">화면 안내·진동으로 곧 폐기·기한 지남을 알려 드려요</small></span><button class="chip ${S.set.notify ? "on" : ""}" data-act="notify">${S.set.notify ? "켜짐" : "꺼짐"}</button></div>
+  ${pushHtml()}
   <div class="srow col"><span>진열 위치<small class="note">쉼표로 구분해요</small></span><input id="s-locs" value="${esc(S.set.locs.join(", "))}"></div>
   <div class="srow"><span>데이터<small class="note">재고 ${active().length}건 · 전체 기록 ${n}건</small></span><span><button class="chip" data-act="export">CSV 내보내기</button> <button class="chip" data-act="backup">백업(JSON)</button> <label class="chip">불러오기<input type="file" id="s-import" accept=".json,application/json" hidden></label></span></div>
   ${LS.get("fc:demo", []).length ? `<div class="srow"><span>예시 데이터<small class="note">둘러보기로 넣은 상품·기록</small></span><button class="chip danger" data-act="demo-clear">모두 지우기</button></div>` : ""}
@@ -589,13 +590,14 @@ function settingsHtml(){
 }
 function saveSettings(){
   S.set.leadMin = +$("#s-lead").value;
+  if ($("#p-hot")) Object.assign(S.set.push, { hot: $("#p-hot").checked, over: $("#p-over").checked, daily: $("#p-daily").checked, daily_time: $("#p-dtime").value || "08:00", from: $("#p-from").value, to: $("#p-to").value });
   document.querySelectorAll("[data-warn]").forEach(el => { S.set.warn[el.dataset.warn] = +el.value; });
   const me = $("#s-me").value.trim(); if (me) { S.me = me; LS.set("fc:me", me); }
   const sn = $("#s-store") && $("#s-store").value.trim();
   if (S.store && sn && sn !== S.store.name) { S.store.name = sn; LS.set("fc:store", S.store); sb.rpc("cvs_store_rename", { p_code: S.store.code, p_name: sn }).then(({ error }) => { if (!error) ping(); }); }
   const locs = $("#s-locs").value.split(",").map(s => s.trim()).filter(Boolean);
   S.set.locs = locs.length ? [...new Set(locs)] : DEF_LOCS;
-  saveSet(); closeModal(); toast("저장했어요");
+  saveSet(); syncPushPrefs(); closeModal(); toast("저장했어요");
 }
 function download(name, text, type){
   const a = document.createElement("a"), url = URL.createObjectURL(new Blob([text], { type }));
@@ -648,6 +650,62 @@ function demo(){
   render(); toast("예시 데이터를 넣었어요 · 설정에서 지울 수 있어요");
 }
 
+// ---------- 앱이 닫혀 있어도 알림 (웹 푸시) ----------
+// 기기마다 구독 → 서버(cvs-push)가 매분 곧 폐기·기한 지남·하루 요약을 보내요. 아이폰은 홈 화면에 추가한 앱에서만.
+const VAPID_PUB = "BNPzJQvyLIXhNSgXdgIXIO0ikxrmkNyQ8J6PI_kW4MDafpnfcq5pFqYE6g53VbsQED4siqOXeWdXE0Ya9jo1-KY";
+const b64u = s => { const p = "=".repeat((4 - s.length % 4) % 4), b = atob((s + p).replace(/-/g, "+").replace(/_/g, "/")); return Uint8Array.from(b, c => c.charCodeAt(0)); };
+const pushOK = () => "serviceWorker" in navigator && "PushManager" in window && "Notification" in window;
+const standalone = () => matchMedia("(display-mode: standalone)").matches || navigator.standalone === true;
+const isIOS = () => /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+S.set.push = { on: false, from: "", to: "", daily: true, daily_time: "08:00", hot: true, over: true, ...(S.set.push || {}) };
+function pushPrefs(){ const P = S.set.push; return { lead: S.set.leadMin, from: P.from, to: P.to, daily: P.daily, daily_time: P.daily_time, hot: P.hot, over: P.over, warn: S.set.warn }; }
+async function pushSub(){ if (!pushOK()) return null; const reg = await navigator.serviceWorker.ready; return reg.pushManager.getSubscription(); }
+async function savePushSub(sub){
+  const j = sub.toJSON();
+  const { error } = await sb.rpc("cvs_push_sub", { p_code: S.store.code, p_endpoint: j.endpoint, p_p256dh: j.keys.p256dh, p_auth: j.keys.auth, p_who: S.me || null, p_prefs: pushPrefs() });
+  if (error) throw error;
+}
+async function enablePush(){
+  if (!shared()) { toast("매장 코드로 들어가야 알림을 받을 수 있어요"); return false; }
+  if (!pushOK()) { toast(isIOS() && !standalone() ? "아이폰은 Safari → 공유 → '홈 화면에 추가'한 앱에서 켤 수 있어요" : "이 브라우저는 앱 밖 알림을 지원하지 않아요"); return false; }
+  if (isIOS() && !standalone()) { toast("홈 화면에 추가한 신선체크 앱에서 켜 주세요"); return false; }
+  const perm = await Notification.requestPermission();
+  if (perm !== "granted") { toast("알림이 꺼져 있어요 · 설정 → 알림 → 신선체크에서 허용해 주세요"); return false; }
+  try {
+    const reg = await navigator.serviceWorker.ready;
+    let sub = await reg.pushManager.getSubscription();
+    if (!sub) sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64u(VAPID_PUB) });
+    await savePushSub(sub);
+    S.set.push.on = true; S.set.notify = true; saveSet();
+    toast("🔔 앱을 닫아도 폐기 알림이 와요");
+    return true;
+  } catch (e) { toast("알림을 켜지 못했어요: " + errTxt(e)); return false; }
+}
+async function disablePush(quiet){
+  try { const sub = await pushSub(); if (sub) { if (shared()) await sb.rpc("cvs_push_unsub", { p_code: S.store.code, p_endpoint: sub.endpoint }); await sub.unsubscribe(); } } catch (e) {}
+  S.set.push.on = false; saveSet(); if (!quiet) toast("앱 밖 알림을 껐어요");
+}
+async function syncPushPrefs(){ if (!S.set.push.on || !shared()) return; try { const sub = await pushSub(); if (sub) await savePushSub(sub); else { S.set.push.on = false; saveSet(); } } catch (e) {} }
+async function testPush(){
+  const sub = await pushSub(); if (!sub) { toast("먼저 알림을 켜 주세요"); return; }
+  const { data, error } = await sb.functions.invoke("cvs-push", { body: { mode: "test", code: S.store.code, endpoint: sub.endpoint } });
+  toast(error || !data || !data.ok ? "테스트 알림을 보내지 못했어요" : "테스트 알림을 보냈어요 · 잠깐 뒤 도착해요");
+}
+function pushHtml(){
+  const P = S.set.push, on = P.on;
+  const why = !shared() ? "매장 코드로 들어가면 켤 수 있어요" : isIOS() && !standalone() ? "아이폰은 Safari → 공유 → '홈 화면에 추가'한 앱에서만 받을 수 있어요" : !pushOK() ? "이 브라우저는 앱 밖 알림을 지원하지 않아요 (아이폰 홈 화면 앱·안드로이드 크롬은 돼요)" : on ? "곧 폐기·기한 지남·하루 요약이 이 기기로 와요" : "꺼져 있어요";
+  return `<div class="push-box ${on ? "on" : ""}">
+    <div class="srow"><span>📳 앱 닫혀 있어도 알림<small class="note">${why}</small></span><button class="chip ${on ? "on" : ""}" data-act="push">${on ? "켜짐" : "켜기"}</button></div>
+    ${on ? `<div class="push-opts">
+      <label class="tgl"><input type="checkbox" id="p-hot" ${P.hot ? "checked" : ""}> 곧 폐기 (도시락·김밥 등 '곧 폐기' 기준 시간 전)</label>
+      <label class="tgl"><input type="checkbox" id="p-over" ${P.over ? "checked" : ""}> 폐기 시각이 지났을 때</label>
+      <label class="tgl"><input type="checkbox" id="p-daily" ${P.daily ? "checked" : ""}> 하루 요약 <input type="time" id="p-dtime" value="${esc(P.daily_time)}"> (지남·오늘·내일·곧 끝남 개수)</label>
+      <div class="shift"><span>알림 받는 시간</span><input type="time" id="p-from" value="${esc(P.from)}"> ~ <input type="time" id="p-to" value="${esc(P.to)}"><small class="note">근무 시간만 받으려면 적어요. 비우면 하루 종일 · 밤샘(22:00~06:00)도 돼요</small></div>
+      <button class="chip" data-act="push-test">테스트 알림 보내기</button>
+    </div>` : ""}
+  </div>`;
+}
+
 // ---------- 알림 ----------
 async function checkAlerts(){
   if (!S.set.notify) return;
@@ -665,7 +723,7 @@ async function checkAlerts(){
   const msg = [over.length ? `기한 지남: ${over.map(x => x.name).slice(0, 3).join(", ")}${over.length > 3 ? ` 외 ${over.length - 3}` : ""}` : "", hot.length ? `곧 폐기: ${hot.map(x => `${x.name}(${expLabel(x).big})`).slice(0, 3).join(", ")}${hot.length > 3 ? ` 외 ${hot.length - 3}` : ""}` : ""].filter(Boolean).join(" · ");
   if (S.undo) setTimeout(() => toast("⏰ " + msg), 6500); else toast("⏰ " + msg);   // 되돌리기 알림은 덮지 않아요
   if (navigator.vibrate) navigator.vibrate([80, 60, 80]);
-  if ("Notification" in window && Notification.permission === "granted") {
+  if (!S.set.push.on && "Notification" in window && Notification.permission === "granted") {
     try { const reg = await navigator.serviceWorker.getRegistration(); const opt = { body: msg, icon: "icons/icon-192.png", tag: "fc-exp", renotify: true }; reg ? reg.showNotification("신선체크 · 폐기 알림", opt) : new Notification("신선체크 · 폐기 알림", opt); } catch (e) {}
   }
 }
@@ -720,6 +778,8 @@ document.addEventListener("click", e => {
       if (S.set.notify && "Notification" in window && Notification.permission === "default") Notification.requestPermission();
       t.classList.toggle("on", S.set.notify); t.textContent = S.set.notify ? "켜짐" : "꺼짐"; break;
     }
+    case "push": (S.set.push.on ? disablePush() : enablePush()).then(() => { if (S.modal === "set") openModal(settingsHtml(), "set"); }); break;
+    case "push-test": testPush(); break;
     case "export": exportCsv(); break;
     case "backup": download(`신선체크-백업-${ymd(new Date())}.json`, JSON.stringify({ app: "freshcheck", v: 1, at: new Date().toISOString(), products: S.db.products, items: S.db.items }), "application/json"); break;
     case "demo": demo(); break;
@@ -740,12 +800,13 @@ document.addEventListener("click", e => {
       break;
     }
     case "sync-now": flush().then(pull).then(() => { if (S.modal === "set") openModal(settingsHtml(), "set"); toast(S.sync === "err" ? "맞추지 못했어요: " + S.syncErr : "매장과 맞췄어요"); }); break;
-    case "leave": {
+    case "leave": (async () => {
       if (Object.keys(S.ob).length && !confirm(`아직 못 올린 변경 ${Object.keys(S.ob).length}건이 있어요. 그래도 나갈까요?`)) return;
       if (!confirm(`'${S.store.name}' 매장에서 나갈까요? 이 기기의 기록은 지워지고, 매장 데이터는 남아요.`)) return;
+      if (S.set.push.on) await disablePush(true);
       unsubscribe(); S.store = null; S.db = { products: {}, items: {} }; S.ob = {}; S.mode = "";
-      ["fc:store", "fc:since"].forEach(k => localStorage.removeItem(k)); saveDB(); saveOB(); closeModal(); break;
-    }
+      ["fc:store", "fc:since"].forEach(k => localStorage.removeItem(k)); saveDB(); saveOB(); closeModal();
+    })(); break;
   }
 });
 document.addEventListener("input", e => {
@@ -784,6 +845,7 @@ document.addEventListener("keydown", e => {
   if (e.key === "Enter" && e.target.id === "f-bc") { e.preventDefault(); e.target.dispatchEvent(new Event("change", { bubbles: true })); }   // 블루투스 스캐너는 숫자 + Enter
 });
 addEventListener("online", flush);
+if ("serviceWorker" in navigator) navigator.serviceWorker.addEventListener("message", e => { if (e.data && e.data.type === "open-today" && !S.modal) { S.view = "today"; LS.set("fc:view", "today"); render(); } });
 addEventListener("offline", paintSync);
 document.addEventListener("visibilitychange", () => { if (!document.hidden) { flush(); pull(); softRender(); checkAlerts(); } });
 
@@ -797,7 +859,9 @@ setInterval(() => {
 
 // ---------- 시작 ----------
 async function boot(){
+  if (new URLSearchParams(location.search).get("from") === "push") { S.view = "today"; history.replaceState(null, "", location.pathname); }
   render();
+  syncPushPrefs();
   if (shared()) { flush().then(pull); subscribe(); }
   checkAlerts();
 }
