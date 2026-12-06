@@ -305,3 +305,5 @@ label.chip{cursor:pointer}
 .push-opts .shift{display:flex;align-items:center;gap:6px;flex-wrap:wrap;font-weight:600}
 .push-opts .shift small{flex-basis:100%;font-weight:400}
 .push-opts>.chip{justify-self:start}
+
+.btn.danger-t{color:var(--red)}

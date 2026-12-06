@@ -74,6 +74,15 @@ const saveSet = () => LS.set("fc:set", S.set);
 const items = () => Object.values(S.db.items).filter(x => !x.deleted);
 const active = () => items().filter(x => x.status === "active");
 const products = () => Object.values(S.db.products).filter(x => !x.deleted);
+// 예시 데이터: 어느 기기에서 넣었든 알아볼 수 있게 표시를 남겨요. 예전 예시는 가짜 바코드(880123400xxxx)로 알아봐요.
+const DEMO = "__demo__", DEMO_BC = /^880123400\d{4}$/;
+function demoRows(){
+  const ps = Object.values(S.db.products).filter(p => !p.deleted && (p.updated_by === DEMO || DEMO_BC.test(p.barcode || "")));
+  const pid = new Set(ps.map(p => p.id));
+  const its = Object.values(S.db.items).filter(x => !x.deleted && (x.created_by === DEMO || DEMO_BC.test(x.barcode || "") || (x.product_id && pid.has(x.product_id))));
+  return { ps, its };
+}
+const who = n => n === DEMO ? "예시" : n;
 
 // ---------- 저장·동기화 (매장 코드) ----------
 const shared = () => !!(sb && S.store && S.store.code);
@@ -235,7 +244,7 @@ function emptyHtml(){
   return `<div class="empty"><div class="em-ic">🧾</div><h2>아직 등록된 상품이 없어요</h2>
   <p>검수할 때 바코드를 찍고 유통기한만 고르면<br>폐기 시간이 다가올 때 먼저 알려 드려요.</p>
   <button class="btn primary" data-act="add">＋ 첫 상품 등록</button>
-  <button class="btn ghost" data-act="demo">예시 데이터로 둘러보기</button></div>`;
+  ${shared() ? `<p class="note small">매장 재고는 모든 직원 기기에 보여요. 둘러보기 예시는 '매장 없이 이 기기에서만 쓰기'에서 넣을 수 있어요.</p>` : `<button class="btn ghost" data-act="demo">예시 데이터로 둘러보기</button>`}</div>`;
 }
 
 function listHtml(){
@@ -307,7 +316,7 @@ function statsHtml(){
     <section class="panel"><h3>많이 버린 상품</h3>${top.length ? top.map((p, i) => `<div class="trow"><span><em>${i + 1}</em> ${cat(p.c).e} ${esc(p.n)}</span><b>${p.w}개</b><small>${p.v ? won(p.v) : ""}</small></div>`).join("") : `<p class="note">아직 기록이 없어요.</p>`}</section>
   </div>
   <section class="panel"><h3>처리 기록 <small class="note">최근 40건 · 눌러서 되돌리기</small></h3>
-    ${log.length ? log.map(x => `<button class="lrow" data-reopen="${x.id}"><span class="st st-${x.status}">${STATUS[x.status][1]} ${STATUS[x.status][0]}</span><span>${cat(x.category).e} ${esc(x.name)} <small>${x.qty}개</small></span><small>${md(new Date(x.done_at))} ${hm(new Date(x.done_at))}${x.done_by ? `<br>${esc(x.done_by)}` : ""}</small></button>`).join("") : `<p class="note">판매·폐기·반품 처리한 기록이 여기에 쌓여요.</p>`}
+    ${log.length ? log.map(x => `<button class="lrow" data-reopen="${x.id}"><span class="st st-${x.status}">${STATUS[x.status][1]} ${STATUS[x.status][0]}</span><span>${cat(x.category).e} ${esc(x.name)} <small>${x.qty}개</small></span><small>${md(new Date(x.done_at))} ${hm(new Date(x.done_at))}${x.done_by ? `<br>${esc(who(x.done_by))}` : x.created_by === DEMO ? "<br>예시" : ""}</small></button>`).join("") : `<p class="note">판매·폐기·반품 처리한 기록이 여기에 쌓여요.</p>`}
   </section>`;
 }
 
@@ -340,7 +349,9 @@ function makeCode(){   // 헷갈리는 글자(0/O, 1/I/L) 뺀 10자리
   return `${c.slice(0, 4)}-${c.slice(4, 7)}-${c.slice(7)}`;
 }
 async function enterStore(store, code, me){
-  const localN = items().filter(x => !LS.get("fc:demo", []).includes("items:" + x.id)).length;
+  const D0 = demoRows(), dIds = new Set(D0.its.map(x => x.id));
+  const localN = items().filter(x => !dIds.has(x.id) && !LS.get("fc:demo", []).includes("items:" + x.id)).length;
+  D0.its.forEach(x => delete S.db.items[x.id]); D0.ps.forEach(p => delete S.db.products[p.id]);
   // 예시 데이터는 버리고, 이 기기에만 적어 둔 게 있으면 매장에 올릴지 물어봐요
   LS.get("fc:demo", []).forEach(k => { const [kind, id] = k.split(":"); delete S.db[kind][id]; }); LS.set("fc:demo", []);
   const upload = localN && confirm(`이 기기에만 적어 둔 기록 ${localN}건이 있어요. '${store.name}' 매장에 함께 올릴까요?\n(취소하면 이 기기 기록은 지워요)`);
@@ -379,7 +390,7 @@ function openItem(id){
     <div class="ih lv-${I.lv}"><span class="ce big">${c.e}</span><div><h2>${esc(x.name)}</h2><small>${c.n}${x.barcode ? ` · ${esc(x.barcode)}` : ""}</small></div></div>
     <div class="ibox lv-${I.lv}"><div><span>유통기한</span><b>${L.big}</b><small>${I.e.getFullYear()}.${pad(I.e.getMonth() + 1)}.${pad(I.e.getDate())} (${WD[I.e.getDay()]})${x.has_time ? " " + hm(I.e) : ""}</small></div>
       <div><span>위치 · 수량</span><b>${x.qty}개</b><small>${esc(x.location || "위치 없음")}</small></div></div>
-    ${x.status !== "active" ? `<p class="note">이미 <b>${STATUS[x.status][0]}</b> 처리됐어요 (${md(new Date(x.done_at))} ${hm(new Date(x.done_at))}).</p><div class="row"><button class="btn ghost" data-act="reopen" data-id="${x.id}">↺ 다시 재고로</button><button class="btn" data-act="close">닫기</button></div>` : `
+    ${x.status !== "active" ? `<p class="note">이미 <b>${STATUS[x.status][0]}</b> 처리됐어요 (${md(new Date(x.done_at))} ${hm(new Date(x.done_at))}).</p><div class="row wrap"><button class="btn ghost" data-act="reopen" data-id="${x.id}">↺ 다시 재고로</button><button class="btn ghost danger-t" data-act="del-log" data-id="${x.id}">기록 삭제</button><span class="sp"></span><button class="btn" data-act="close">닫기</button></div>` : `
     <div class="qty-pick"><span>처리할 수량</span><div class="stepper"><button data-q="-1">−</button><input id="dq" type="number" inputmode="numeric" min="1" max="${x.qty}" value="${x.qty}"><button data-q="1">＋</button></div><small>전체 ${x.qty}개 중</small></div>
     <div class="acts">
       <button class="act sold" data-done="sold"><i>✓</i>판매됨</button>
@@ -394,7 +405,7 @@ function openItem(id){
       <button class="chip danger" data-act="del">삭제</button>
     </div>`}
     ${x.note ? `<p class="note">📝 ${esc(x.note)}</p>` : ""}
-    <p class="note small who">${x.created_at ? `등록 ${md(new Date(x.created_at))} ${hm(new Date(x.created_at))}${x.created_by ? " · " + esc(x.created_by) : ""}` : ""}${x.updated_by && x.updated_by !== x.created_by ? ` · 마지막 수정 ${esc(x.updated_by)}` : ""}${x.done_by ? ` · ${STATUS[x.status] ? STATUS[x.status][0] : "처리"} ${esc(x.done_by)}` : ""}</p>`, "item");
+    <p class="note small who">${x.created_at ? `등록 ${md(new Date(x.created_at))} ${hm(new Date(x.created_at))}${x.created_by ? " · " + esc(who(x.created_by)) : ""}` : ""}${x.updated_by && x.updated_by !== x.created_by ? ` · 마지막 수정 ${esc(x.updated_by)}` : ""}${x.done_by ? ` · ${STATUS[x.status] ? STATUS[x.status][0] : "처리"} ${esc(x.done_by)}` : ""}</p>`, "item");
 }
 function doneItem(kind){
   const x = S.db.items[S.cur]; if (!x) return;
@@ -583,7 +594,7 @@ function settingsHtml(){
   ${pushHtml()}
   <div class="srow col"><span>진열 위치<small class="note">쉼표로 구분해요</small></span><input id="s-locs" value="${esc(S.set.locs.join(", "))}"></div>
   <div class="srow"><span>데이터<small class="note">재고 ${active().length}건 · 전체 기록 ${n}건</small></span><span><button class="chip" data-act="export">CSV 내보내기</button> <button class="chip" data-act="backup">백업(JSON)</button> <label class="chip">불러오기<input type="file" id="s-import" accept=".json,application/json" hidden></label></span></div>
-  ${LS.get("fc:demo", []).length ? `<div class="srow"><span>예시 데이터<small class="note">둘러보기로 넣은 상품·기록</small></span><button class="chip danger" data-act="demo-clear">모두 지우기</button></div>` : ""}
+  ${(() => { const D = demoRows(); return D.its.length || D.ps.length ? `<div class="srow"><span>예시 데이터<small class="note">둘러보기로 넣은 재고·기록 ${D.its.length}건${shared() ? " · 매장의 모든 기기에서 지워져요" : ""}</small></span><button class="chip danger" data-act="demo-clear">모두 지우기</button></div>` : ""; })()}
   ${S.store ? `<div class="srow"><span>이 기기에서 매장 나가기<small class="note">매장 데이터는 그대로 남아요. 코드로 다시 들어올 수 있어요</small></span><button class="chip danger" data-act="leave">나가기</button></div>` : ""}
   <p class="note small">유통기한 정보는 상품 표시를 기준으로 직접 확인해 주세요. 이 앱은 매장 시스템(POS)과 연결돼 있지 않은 개인 메모용이에요.</p>
   <div class="row end"><button class="btn primary" data-act="save-set">완료</button></div>`;
@@ -620,7 +631,7 @@ async function importJson(file){
 
 // ---------- 예시 데이터 ----------
 function demo(){
-  const ids = [], P = (k, r) => { ids.push(k + ":" + r.id); put(k, r); };
+  const ids = [], P = (k, r) => { ids.push(k + ":" + r.id); if (k === "items") r.created_by = DEMO; put(k, r); if (k === "products") { r.updated_by = DEMO; saveDB(); } };
   const now = new Date(), at = (dd, h, m = 0) => { const d = addDays(now, dd); d.setHours(h, m, 0, 0); return d; };
   const eod = dd => at(dd, 23, 59);
   const list = [
@@ -783,9 +794,12 @@ document.addEventListener("click", e => {
     case "export": exportCsv(); break;
     case "backup": download(`신선체크-백업-${ymd(new Date())}.json`, JSON.stringify({ app: "freshcheck", v: 1, at: new Date().toISOString(), products: S.db.products, items: S.db.items }), "application/json"); break;
     case "demo": demo(); break;
+    case "del-log": { const x = S.db.items[D.id]; if (!x || !confirm(`'${x.name}' ${x.qty}개 ${STATUS[x.status] ? STATUS[x.status][0] : ""} 기록을 지울까요? 기록 탭 통계에서도 빠져요.`)) return; put("items", { ...x, deleted: true }); closeModal(); toast("기록을 지웠어요", () => { put("items", { ...x, deleted: false }); render(); }); break; }
     case "demo-clear": {
       if (!confirm("예시로 넣은 상품과 기록을 모두 지울까요?")) return;
-      LS.get("fc:demo", []).forEach(k => { const [kind, id] = k.split(":"); const r = S.db[kind][id]; if (r) put(kind, { ...r, deleted: true }); });
+      const D = demoRows();
+      D.its.forEach(r => put("items", { ...r, deleted: true })); D.ps.forEach(r => put("products", { ...r, deleted: true }));
+      LS.get("fc:demo", []).forEach(k => { const [kind, id] = k.split(":"); const r = S.db[kind][id]; if (r && !r.deleted) put(kind, { ...r, deleted: true }); });
       LS.set("fc:demo", []); closeModal(); toast("예시 데이터를 지웠어요"); break;
     }
     case "local": S.mode = "local"; LS.set("fc:mode", "local"); render(); break;
